@@ -1,0 +1,125 @@
+name: Distribute verified Live release
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/distribute-live.yml', 'automation/publish_live.py']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Approved Live mod version'
+        type: string
+        required: true
+      sha256:
+        description: 'Approved Live ZIP SHA-256 from launcher manifest'
+        type: string
+        required: true
+      dry_run:
+        description: 'Verify and prepare without publishing'
+        type: boolean
+        default: true
+      thunderstore:
+        description: 'Publish Thunderstore package'
+        type: boolean
+        default: false
+      itch:
+        description: 'Publish itch.io Manual package'
+        type: boolean
+        default: false
+  repository_dispatch:
+    types: [hackheim-live-approved]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: hackheim-public-live-publication
+  cancel-in-progress: false
+
+jobs:
+  distribute:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) || (github.event_name == 'repository_dispatch' && vars.HACKHEIM_AUTOPUBLISH != 'true') }}
+      APPROVED_VERSION: ${{ inputs.version || github.event.client_payload.version }}
+      APPROVED_SHA256: ${{ inputs.sha256 || github.event.client_payload.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify the exact Live feed and prepare packages
+        id: prepare
+        run: |
+          set -euo pipefail
+          python -m pip install 'gdown==5.2.0'
+          python -m py_compile automation/publish_live.py
+          python automation/publish_live.py
+      - name: Determine whether this Thunderstore version already exists
+        id: ts
+        if: env.DRY_RUN == 'false' && ((github.event_name == 'workflow_dispatch' && inputs.thunderstore) || (github.event_name == 'repository_dispatch' && vars.HACKHEIM_THUNDERSTORE == 'true'))
+        env:
+          VERSION: ${{ steps.prepare.outputs.version }}
+          PACKAGE: ${{ steps.prepare.outputs.package }}
+        run: |
+          set -euo pipefail
+          status=$(curl --silent --show-error --location --max-time 60 --output existing.zip --write-out '%{http_code}' "https://thunderstore.io/package/download/AmmpeR/HackheimMenu/$VERSION/")
+          if [ "$status" = 200 ]; then
+            python - <<'PY'
+          import hashlib, os, zipfile
+          with zipfile.ZipFile("existing.zip") as a, zipfile.ZipFile(os.environ["PACKAGE"]) as b:
+              assert hashlib.sha256(a.read("plugins/HackheimMenu.dll")).digest() == hashlib.sha256(b.read("plugins/HackheimMenu.dll")).digest(), "Published version contains a different DLL; use a new version."
+          PY
+            echo "upload=false" >> "$GITHUB_OUTPUT"
+            echo "Thunderstore already has matching DLL."
+          elif [ "$status" = 404 ]; then
+            echo "upload=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Unable to determine remote version safely: HTTP $status"
+            exit 1
+          fi
+      - uses: actions/setup-dotnet@v4
+        if: steps.ts.outputs.upload == 'true'
+        with:
+          dotnet-version: '8.0.x'
+      - name: Publish new Thunderstore version
+        if: steps.ts.outputs.upload == 'true'
+        env:
+          TCLI_AUTH_TOKEN: ${{ secrets.THUNDERSTORE_API_TOKEN }}
+          TS_CATEGORIES: ${{ vars.HACKHEIM_TS_CATEGORIES_JSON }}
+          VERSION: ${{ steps.prepare.outputs.version }}
+          PACKAGE: ${{ steps.prepare.outputs.package }}
+        run: |
+          set -euo pipefail
+          test -n "$TCLI_AUTH_TOKEN" || { echo "Missing Thunderstore service account secret"; exit 1; }
+          python - <<'PY'
+          import json, os, pathlib, re
+          categories = json.loads(os.environ["TS_CATEGORIES"])
+          assert isinstance(categories, list) and all(isinstance(s, str) and re.fullmatch(r"[a-z0-9-]+", s) for s in categories)
+          pathlib.Path("thunderstore.toml").write_text('[general]\nrepository = "https://thunderstore.io"\n[package]\nnamespace = "AmmpeR"\nname = "HackheimMenu"\nversionNumber = "' + os.environ["VERSION"] + '"\ndescription = "Free Valheim creative and admin toolkit."\nwebsiteUrl = "https://github.com/AmmpeR/Hackheim-Releases"\ncontainsNsfwContent = false\n[package.dependencies]\n[build]\n[build.copy]\n[publish]\ncommunities = ["valheim"]\n[publish.categories]\nvalheim = ' + json.dumps(categories) + '\n')
+          PY
+          dotnet tool install --tool-path "$RUNNER_TEMP/tcli" tcli --version 0.2.4
+          "$RUNNER_TEMP/tcli/tcli" publish --config-path thunderstore.toml --file "$PACKAGE"
+          echo "Thunderstore submission completed; check public listing for moderation status."
+      - name: Publish Manual archive to itch.io
+        if: ${{ !cancelled() && steps.prepare.conclusion == 'success' && env.DRY_RUN == 'false' && ((github.event_name == 'workflow_dispatch' && inputs.itch) || (github.event_name == 'repository_dispatch' && vars.HACKHEIM_ITCH == 'true')) }}
+        env:
+          BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
+          VERSION: ${{ steps.prepare.outputs.version }}
+          MANUAL: ${{ steps.prepare.outputs.manual }}
+        run: |
+          set -euo pipefail
+          test -n "$BUTLER_API_KEY" || { echo "Missing Butler secret"; exit 1; }
+          curl -fL --retry 2 --max-time 120 https://broth.itch.zone/butler/linux-amd64/LATEST/archive/default -o butler.zip
+          unzip -q butler.zip -d "$RUNNER_TEMP/butler"
+          chmod +x "$RUNNER_TEMP/butler/butler"
+          mkdir -p itch-upload
+          cp "$MANUAL" itch-upload/
+          "$RUNNER_TEMP/butler/butler" push itch-upload ammper/hackheim-menu:manual --userversion "$VERSION"
+          "$RUNNER_TEMP/butler/butler" status ammper/hackheim-menu:manual
+          echo "Check itch.io processing and retire the manually uploaded duplicate only after the channel is available."
