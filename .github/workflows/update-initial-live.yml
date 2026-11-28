@@ -1,0 +1,68 @@
+name: Update initial Live release description and Manual filename
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/update-initial-live.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: initial-hackheim-live
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: hackheim-live-2026.11.28
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rename verified asset and update release notes and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > before.json
+          python - <<'PY'
+          import json
+          r=json.load(open("before.json"))
+          assert r["id"] == 461584400 and not r["draft"]
+          a=next(x for x in r["assets"] if x["id"]==804695942)
+          assert a["name"] in ("Hackheim_Menu_RELEASE_1.4.7.zip","Hackheim_Menu_1.4.7_Manual.zip")
+          assert a["size"]==497988
+          assert a["digest"]=="sha256:921229364ecbfde1ea0434755ac67f89646be4ae53c88cbcefaa93cc5c56683e"
+          PY
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/assets/804695942" -f name=Hackheim_Menu_1.4.7_Manual.zip > renamed.json
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > current.json
+          python - <<'PY'
+          import json,pathlib,re
+          r=json.load(open("current.json"))
+          expected={
+              "Hackheim_Menu_1.4.7_Manual.zip":"921229364ecbfde1ea0434755ac67f89646be4ae53c88cbcefaa93cc5c56683e",
+              "HackheimLauncher_0.5.24_Setup.exe":"5cee6bc9539e681e3fd28c992a63fba6bf8298f8769f821f53c4b255bb76c03c",
+              "HackheimLauncher_0.5.24_Portable.zip":"9a941cfce8318d5049db2f5dac534df8f234645ac0b94371de4af2ddb983d065",
+          }
+          actual={x["name"]:x["digest"].removeprefix("sha256:") for x in r["assets"] if x["name"]!="SHA256SUMS.txt"}
+          assert actual==expected,actual
+          pathlib.Path("SHA256SUMS.txt").write_text("".join(f"{h}  {n}\n" for n,h in expected.items()),encoding="utf-8")
+          PY
+          gh release upload "$TAG" SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "release-notes/$TAG.md"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > final.json
+          python - <<'PY'
+          import json,hashlib,pathlib
+          r=json.load(open("final.json"))
+          assert not r["draft"]
+          assert r["body"].strip()==pathlib.Path("release-notes/"+r["tag_name"]+".md").read_text().strip()
+          assert len(r["assets"])==4
+          a={x["name"]:x for x in r["assets"]}
+          assert a["Hackheim_Menu_1.4.7_Manual.zip"]["id"]==804695942
+          assert a["Hackheim_Menu_1.4.7_Manual.zip"]["digest"]=="sha256:921229364ecbfde1ea0434755ac67f89646be4ae53c88cbcefaa93cc5c56683e"
+          assert a["SHA256SUMS.txt"]["digest"]=="sha256:"+hashlib.sha256(pathlib.Path("SHA256SUMS.txt").read_bytes()).hexdigest()
+          print(r["html_url"])
+          PY
