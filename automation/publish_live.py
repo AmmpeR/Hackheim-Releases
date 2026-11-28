@@ -128,9 +128,21 @@ def main():
         need(not any(n.endswith("portable-test.flag") for n in names), "Wrong launcher variant")
     # Use the known published package as a metadata and artwork template.
     template = ROOT / "template.zip"
-    url = "https://thunderstore.io/package/download/AmmpeR/HackheimMenu/1.4.8/"
-    with urllib.request.urlopen(url, timeout=60) as response:
-        template.write_bytes(response.read(5_000_001))
+    # The canonical package CDN avoids the web upload page's bot protection.
+    urls = [
+        "https://gcdn.thunderstore.io/live/repository/packages/AmmpeR-HackheimMenu-1.4.8.zip",
+        "https://thunderstore.io/package/download/AmmpeR/HackheimMenu/1.4.8/",
+    ]
+    for url in urls:
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": "HackheimReleaseAutomation/1.0"})
+            with urllib.request.urlopen(request, timeout=60) as response:
+                template.write_bytes(response.read(5_000_001))
+            if zipfile.is_zipfile(template):
+                break
+        except (OSError, ValueError) as e:
+            print("Template retrieval failed:", type(e).__name__)
+    need(template.exists() and zipfile.is_zipfile(template), "Public Thunderstore template unavailable")
     need(template.stat().st_size <= 5_000_000, "Unexpected template size")
     with zipfile.ZipFile(template) as z:
         meta = json.loads(z.read("manifest.json"))
