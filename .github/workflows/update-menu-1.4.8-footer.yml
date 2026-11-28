@@ -1,0 +1,153 @@
+name: Update Live 1.4.8 footer hotfix
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/update-menu-1.4.8-footer.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: hackheim-public-live-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_ID: '461617266'
+      RELEASE_TAG: hackheim-menu-v1.4.8
+    steps:
+      - name: Fetch verified same-version Live hotfix
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install 'gdown==5.2.0'
+          python3 - <<'PY'
+          import hashlib, json, pathlib, re, time, urllib.parse, zipfile
+          import gdown
+          p=pathlib.Path("manifest.json")
+          revision="36bb899422ebbcb924e36540a43ac557e29dff40"
+          for attempt in range(24):
+              try:
+                  p.unlink(missing_ok=True)
+                  assert gdown.download(id="1QYvlQlTzObWtsGIVtmSEaQTa17u-VeDh",output=str(p),quiet=True)
+                  m=json.loads(p.read_text(encoding="utf-8-sig"))
+                  assert m["channel"]=="release" and m["version"]=="1.4.8"
+                  if m["revision"]==revision:
+                      break
+                  if m["revision"]!="7de804cb9f7eb95495a1496c946182fe915cf87f":
+                      raise SystemExit("Unexpected revision; refusing to publish")
+              except (OSError,ValueError,AssertionError,KeyError) as e:
+                  print("Waiting for verified hotfix manifest:",e,flush=True)
+              if attempt==23:
+                  raise SystemExit("Hotfix manifest not available")
+              time.sleep(20)
+          assert m["file"]=="Hackheim_Menu_RELEASE_1.4.8_hotfix1.zip"
+          assert re.fullmatch(r"[a-fA-F0-9]{64}",m["sha256"])
+          assert 0<int(m["sizeBytes"])<20*1024*1024
+          u=urllib.parse.urlparse(m["downloadUrl"])
+          assert u.scheme=="https" and u.netloc=="drive.google.com"
+          ident=urllib.parse.parse_qs(u.query)["id"][0]
+          assert re.fullmatch(r"[A-Za-z0-9_-]+",ident)
+          dest=pathlib.Path("Hackheim_Menu_1.4.8_Manual.hotfix1.zip")
+          assert gdown.download(id=ident,output=str(dest),quiet=False)
+          assert dest.stat().st_size==int(m["sizeBytes"])
+          assert hashlib.sha256(dest.read_bytes()).hexdigest()==m["sha256"].lower()
+          with zipfile.ZipFile(dest) as z:
+              assert z.testzip() is None
+              names={n.replace(chr(92),"/").lower():n for n in z.namelist()}
+              dll=z.read(names["bepinex/plugins/hackheimmenu/hackheimmenu.dll"])
+              assert hashlib.sha256(dll).hexdigest()==m["dllSha256"].lower()
+              assert not any(n.endswith(".pdb") for n in names)
+          print("Verified hotfix archive:",m["sha256"])
+          PY
+      - name: Replace existing public mod and checksum assets, retaining launcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,subprocess
+          repo=os.environ["GITHUB_REPOSITORY"]
+          assert repo=="AmmpeR/Hackheim-Releases"
+          rid=os.environ["RELEASE_ID"]
+          tag=os.environ["RELEASE_TAG"]
+          base=f"repos/{repo}/releases"
+          m=json.loads(pathlib.Path("manifest.json").read_text(encoding="utf-8-sig"))
+          def api(*args):
+              return subprocess.check_output(["gh","api",*args],text=True)
+          def current():
+              return json.loads(api(f"{base}/{rid}"))
+          def assets(r):
+              return {a["name"]:a for a in r["assets"]}
+          def rename(asset,name):
+              api("--method","PATCH",f"{base}/assets/{asset['id']}","-f",f"name={name}")
+          def delete(asset):
+              api("--method","DELETE",f"{base}/assets/{asset['id']}")
+          canon="Hackheim_Menu_1.4.8_Manual.zip"
+          checksum="SHA256SUMS.txt"
+          tempmod="Hackheim_Menu_1.4.8_Manual.hotfix1.zip"
+          tempsum="SHA256SUMS.hotfix1.txt"
+          oldmod=canon+".previous"
+          oldsum=checksum+".previous"
+          r=current()
+          assert r["tag_name"]==tag and not r["draft"] and not r["prerelease"]
+          a=assets(r)
+          launcher={
+              "HackheimLauncher_0.5.24_Setup.exe":"5cee6bc9539e681e3fd28c992a63fba6bf8298f8769f821f53c4b255bb76c03c",
+              "HackheimLauncher_0.5.24_Portable.zip":"9a941cfce8318d5049db2f5dac534df8f234645ac0b94371de4af2ddb983d065",
+          }
+          for name,digest in launcher.items():
+              assert a[name]["digest"]=="sha256:"+digest
+          expected="sha256:"+m["sha256"].lower()
+          sums="".join(f"{h}  {n}\n" for n,h in {**launcher,canon:m["sha256"].lower()}.items())
+          pathlib.Path(tempsum).write_text(sums,encoding="utf-8")
+          sumdigest="sha256:"+hashlib.sha256(pathlib.Path(tempsum).read_bytes()).hexdigest()
+          # Stage and verify new files before touching canonical names.
+          if a.get(canon,{}).get("digest")!=expected or a.get(checksum,{}).get("digest")!=sumdigest:
+              assert a[canon]["digest"]=="sha256:d58dea82ac086b81228f18b25bb88504ee90dd4205d53f1cdbbae6c351ae6637"
+              assert a[checksum]["digest"]=="sha256:34f4cd2da11c8009221f15e78e7fe8f130ac9542a1352ac33419508736434af0"
+              assert oldmod not in a and oldsum not in a
+              for name,digest in [(tempmod,expected),(tempsum,sumdigest)]:
+                  if name not in a:
+                      subprocess.check_call(["gh","release","upload",tag,name,"--repo",repo])
+                  a=assets(current())
+                  assert a[name]["digest"]==digest and a[name]["state"]=="uploaded"
+              previous_mod,previous_sum=a[canon],a[checksum]
+              new_mod,new_sum=a[tempmod],a[tempsum]
+              try:
+                  rename(previous_mod,oldmod)
+                  rename(previous_sum,oldsum)
+                  rename(new_mod,canon)
+                  rename(new_sum,checksum)
+                  a=assets(current())
+                  assert a[canon]["digest"]==expected and a[checksum]["digest"]==sumdigest
+              except Exception:
+                  now=assets(current())
+                  for name,temp,new,old,prior in [(canon,tempmod,new_mod,oldmod,previous_mod),(checksum,tempsum,new_sum,oldsum,previous_sum)]:
+                      if now.get(name,{}).get("id")==new["id"]:
+                          rename(new,temp)
+                      if old in assets(current()):
+                          rename(prior,name)
+                  raise
+              delete(previous_mod)
+              delete(previous_sum)
+          r=current()
+          a=assets(r)
+          assert set(a)==set(launcher)|{canon,checksum}
+          assert a[canon]["digest"]==expected and a[checksum]["digest"]==sumdigest
+          body=r["body"]
+          en="- Interface hotfix: update checks now open from the footer beside the developer credit, with a yellow indicator when an update is available.\n"
+          ru="- Хотфикс интерфейса: проверка обновлений перенесена в нижнюю панель рядом с подписью разработчика; при наличии обновления появляется жёлтая индикация.\n"
+          if en not in body:
+              body=body.replace("Hackheim Launcher 0.5.24 is unchanged.",en+"\nHackheim Launcher 0.5.24 is unchanged.")
+          if ru not in body:
+              body=body.replace("Hackheim Launcher 0.5.24 — без изменений.",ru+"\nHackheim Launcher 0.5.24 — без изменений.")
+          assert en in body and ru in body
+          api("--method","PATCH",f"{base}/{rid}","-f",f"body={body}")
+          final=current()
+          latest=json.loads(api(f"{base}/latest"))
+          assert latest["id"]==int(rid) and final["body"]==body
+          assert assets(final)[canon]["digest"]==expected
+          print("Verified 1.4.8 hotfix:",assets(final)[canon]["browser_download_url"])
+          PY
