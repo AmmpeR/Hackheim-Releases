@@ -1,4 +1,4 @@
-name: Publish Hackheim Menu 1.4.8 Live
+name: Finalize verified Hackheim Menu 1.4.8 Live release
 
 on:
   push:
@@ -17,146 +17,50 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
+      RELEASE_ID: '461617266'
       RELEASE_TAG: hackheim-menu-v1.4.8
-      PREVIOUS_TAG: hackheim-live-2026.11.28
     steps:
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Fetch and verify the newly published Live mod and unchanged launcher
+      - name: Verify the exact uploaded assets and finalize Live release by ID
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install 'gdown==5.2.0'
-          mkdir -p assets
-          python - <<'PY'
-          import hashlib, json, pathlib, re, time, urllib.parse, zipfile
-          import gdown
-
-          manifest_id = "1QYvlQlTzObWtsGIVtmSEaQTa17u-VeDh"
-          path = pathlib.Path("live-manifest.json")
-          for attempt in range(25):
-              path.unlink(missing_ok=True)
-              try:
-                  if not gdown.download(id=manifest_id, output=str(path), quiet=True):
-                      raise RuntimeError("Manifest download failed")
-                  data = json.loads(path.read_text(encoding="utf-8-sig"))
-                  if data.get("channel") != "release":
-                      raise RuntimeError("Unexpected release channel")
-                  if data.get("version") == "1.4.8":
-                      break
-                  if data.get("version") != "1.4.7":
-                      raise SystemExit("Unexpected Live version; refusing to publish")
-                  print("Live 1.4.8 not yet published to launcher feed.", flush=True)
-              except (OSError, ValueError, RuntimeError) as exc:
-                  print(f"Manifest not ready: {exc}", flush=True)
-              if attempt == 24:
-                  raise SystemExit("Live 1.4.8 manifest did not become available")
-              time.sleep(20)
-
-          assert data["file"] == "Hackheim_Menu_RELEASE_1.4.8.zip"
-          expected = data["sha256"].lower()
-          assert re.fullmatch(r"[a-f0-9]{64}", expected)
-          assert 0 < int(data["sizeBytes"]) < 20 * 1024 * 1024
-          url = urllib.parse.urlparse(data["downloadUrl"])
-          assert url.scheme == "https" and url.netloc == "drive.google.com"
-          ident = urllib.parse.parse_qs(url.query)["id"][0]
-          assert re.fullmatch(r"[A-Za-z0-9_-]+", ident)
-          target = pathlib.Path("assets/Hackheim_Menu_1.4.8_Manual.zip")
-          assert gdown.download(id=ident, output=str(target), quiet=False)
-          with target.open("rb") as f:
-              assert hashlib.file_digest(f, "sha256").hexdigest() == expected
-          assert target.stat().st_size == int(data["sizeBytes"])
-          with zipfile.ZipFile(target) as z:
-              assert z.testzip() is None
-              names = [name.replace(chr(92), "/").lower() for name in z.namelist()]
-              assert "bepinex/plugins/hackheimmenu/hackheimmenu.dll" in names
-              assert not any(n.endswith(".pdb") for n in names)
-              dll = z.read(z.namelist()[names.index("bepinex/plugins/hackheimmenu/hackheimmenu.dll")])
-              assert hashlib.sha256(dll).hexdigest() == data["dllSha256"].lower()
-          print("Verified Live 1.4.8 mod ZIP: " + expected)
-          PY
-          gh release download "$PREVIOUS_TAG" --repo "$GITHUB_REPOSITORY" --pattern 'HackheimLauncher_0.5.24_Setup.exe' --pattern 'HackheimLauncher_0.5.24_Portable.zip' --dir assets
-          python - <<'PY'
-          import hashlib, pathlib, zipfile, json
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > before.json
+          python3 - <<'PY'
+          import json, os, re
+          r = json.load(open("before.json"))
           expected = {
-              "HackheimLauncher_0.5.24_Setup.exe": (103877900, "5cee6bc9539e681e3fd28c992a63fba6bf8298f8769f821f53c4b255bb76c03c"),
-              "HackheimLauncher_0.5.24_Portable.zip": (105548713, "9a941cfce8318d5049db2f5dac534df8f234645ac0b94371de4af2ddb983d065"),
+              "HackheimLauncher_0.5.24_Setup.exe": (103877900, "sha256:5cee6bc9539e681e3fd28c992a63fba6bf8298f8769f821f53c4b255bb76c03c"),
+              "HackheimLauncher_0.5.24_Portable.zip": (105548713, "sha256:9a941cfce8318d5049db2f5dac534df8f234645ac0b94371de4af2ddb983d065"),
+              "Hackheim_Menu_1.4.8_Manual.zip": (500420, "sha256:d58dea82ac086b81228f18b25bb88504ee90dd4205d53f1cdbbae6c351ae6637"),
+              "SHA256SUMS.txt": (300, "sha256:34f4cd2da11c8009221f15e78e7fe8f130ac9542a1352ac33419508736434af0"),
           }
-          m = json.loads(pathlib.Path("live-manifest.json").read_text(encoding="utf-8-sig"))
-          expected["Hackheim_Menu_1.4.8_Manual.zip"] = (int(m["sizeBytes"]), m["sha256"].lower())
-          sums = []
-          for name, (size, digest) in expected.items():
-              p = pathlib.Path("assets") / name
-              assert p.stat().st_size == size, name
-              with p.open("rb") as f:
-                  assert hashlib.file_digest(f, "sha256").hexdigest() == digest, name
-              sums.append(f"{digest}  {name}")
-          pathlib.Path("assets/SHA256SUMS.txt").write_text(chr(10).join(sums) + chr(10), encoding="utf-8")
+          assert r["id"] == int(os.environ["RELEASE_ID"])
+          assert r["tag_name"] == os.environ["RELEASE_TAG"]
+          assert not r["prerelease"]
+          assert r["name"] == "Hackheim Live — Menu 1.4.8 / Launcher 0.5.24"
+          assert "## English" in r["body"] and "## Русский" in r["body"]
+          assert {a["name"]: (a["size"], a["digest"]) for a in r["assets"]} == expected
+          assert all(a["state"] == "uploaded" for a in r["assets"])
+          print("Verified exact Live release draft, release notes, and all four uploaded assets.")
           PY
-      - name: Create draft and verify public release assets before publishing
-        shell: bash
-        run: |
-          set -euo pipefail
-          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release already exists; refusing to overwrite it."
-            exit 1
+          if [ "$(jq -r '.draft' before.json)" = "true" ]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false -f make_latest=true > published.json
+          else
+            cp before.json published.json
           fi
-          cat > notes.md <<'EOF'
-          [English](#english) · [Русский](#русский)
-
-          [Project overview / Описание проекта](https://github.com/AmmpeR/Hackheim-Releases#readme)
-
-          ## English
-
-          ### What's new — Hackheim Menu 1.4.8
-          - Automatic update checks every five minutes and a manual check in Settings.
-          - Update notices in the main menu, on world entry, when a new version is detected, and hourly in-world.
-          - Official GitHub, Thunderstore, Nexus Mods and itch.io download-page buttons.
-          - Launcher availability is shown even with a manual mod installation.
-
-          Hackheim Launcher 0.5.24 is unchanged.
-
-          ### Installation
-          - **Manual ZIP:** install compatible BepInEx 5, close Valheim and extract into the game directory. The DLL must be at BepInEx/plugins/HackheimMenu/HackheimMenu.dll. Start Valheim and press F1 in-game.
-          - **Setup:** run the Windows x64 launcher installer.
-          - **Portable:** extract the entire ZIP into its own folder and run HackheimLauncher.exe.
-          - Close the game before updating and avoid duplicate DLLs. SHA256SUMS.txt contains file checksums.
-
-          ---
-
-          ## Русский
-
-          ### Изменения — Hackheim Menu 1.4.8
-          - Автоматическая проверка обновлений каждые пять минут и ручная проверка в настройках.
-          - Уведомления в главном меню, при входе в мир, обнаружении новой версии и каждый час в мире.
-          - Кнопки официальных страниц GitHub, Thunderstore, Nexus Mods и itch.io.
-          - Предложение скачать лаунчер даже при ручной установке мода.
-
-          Hackheim Launcher 0.5.24 — без изменений.
-
-          ### Установка
-          - **Manual ZIP:** установите совместимый BepInEx 5, закройте Valheim и распакуйте архив в папку игры. DLL должна находиться по пути BepInEx/plugins/HackheimMenu/HackheimMenu.dll. Запустите игру и нажмите F1 в мире.
-          - **Setup:** запустите установщик лаунчера для Windows x64.
-          - **Portable:** распакуйте весь ZIP в отдельную папку и запустите HackheimLauncher.exe.
-          - Закрывайте игру перед обновлением и не оставляйте дубликаты DLL. Контрольные суммы находятся в SHA256SUMS.txt.
-          EOF
-          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Hackheim Live — Menu 1.4.8 / Launcher 0.5.24" --notes-file notes.md
-          gh release upload "$RELEASE_TAG" assets/* --repo "$GITHUB_REPOSITORY"
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > uploaded.json
-          python - <<'PY'
-          import json, pathlib, hashlib
-          r = json.load(open("uploaded.json"))
-          local = {}
-          for p in pathlib.Path("assets").iterdir():
-              with p.open("rb") as f:
-                  local[p.name] = (p.stat().st_size, "sha256:" + hashlib.file_digest(f, "sha256").hexdigest())
-          actual = {a["name"]: (a["size"], a["digest"]) for a in r["assets"]}
-          assert local == actual, "Release assets do not match verified local files"
-          print("All uploaded assets match sizes and SHA-256.")
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
+          python3 - <<'PY'
+          import json, os
+          before = json.load(open("before.json"))
+          latest = json.load(open("latest.json"))
+          assert latest["id"] == int(os.environ["RELEASE_ID"])
+          assert latest["tag_name"] == os.environ["RELEASE_TAG"] and not latest["draft"]
+          assert latest["body"] == before["body"]
+          assert sorted((a["id"],a["name"],a["digest"]) for a in latest["assets"]) == sorted((a["id"],a["name"],a["digest"]) for a in before["assets"])
+          print("Published and verified: " + latest["html_url"])
+          for a in latest["assets"]:
+              print(a["browser_download_url"])
           PY
-          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
-          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url,isDraft,assets
