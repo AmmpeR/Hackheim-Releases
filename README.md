@@ -34,7 +34,7 @@ Choose the Manual mod ZIP (BepInEx required), Launcher Setup or Launcher Portabl
 
 ### Updates and support
 
-This release distributes existing stable Live builds. The launcher is optional; no Test packages are included. Follow [GitHub Releases](https://github.com/AmmpeR/Hackheim-Releases/releases) for official downloads. Report bugs and suggestions in [Issues](https://github.com/AmmpeR/Hackheim-Releases/issues), including your game, BepInEx and Hackheim versions, steps to reproduce, and relevant logs with personal information removed.
+This repository distributes official stable Live releases of Hackheim Menu and Hackheim Launcher. Follow [GitHub Releases](https://github.com/AmmpeR/Hackheim-Releases/releases) for official downloads. Report bugs and suggestions in [Issues](https://github.com/AmmpeR/Hackheim-Releases/issues), including your game, BepInEx and Hackheim versions, steps to reproduce, and relevant logs with personal information removed.
 
 Developer: **AmmpeR**.
 
@@ -68,6 +68,6 @@ Developer: **AmmpeR**.
 
 ### Обновления и обратная связь
 
-Здесь опубликованы существующие стабильные Live-сборки. Лаунчер необязателен, Test-версии не включены. Следите за [GitHub Releases](https://github.com/AmmpeR/Hackheim-Releases/releases). Сообщайте об ошибках и предлагайте улучшения в [Issues](https://github.com/AmmpeR/Hackheim-Releases/issues). Указывайте версии игры, BepInEx и Hackheim, шаги воспроизведения и необходимые логи без личных данных.
+Здесь публикуются официальные стабильные Live-релизы Hackheim Menu и Hackheim Launcher. Следите за [GitHub Releases](https://github.com/AmmpeR/Hackheim-Releases/releases). Сообщайте об ошибках и предлагайте улучшения в [Issues](https://github.com/AmmpeR/Hackheim-Releases/issues). Указывайте версии игры, BepInEx и Hackheim, шаги воспроизведения и необходимые логи без личных данных.
 
 Разработчик: **AmmpeR**.
