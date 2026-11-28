@@ -1,0 +1,113 @@
+name: Publish initial Hackheim Live release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-initial-live.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: initial-hackheim-live
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: hackheim-live-2026.11.28
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download exact public Live binaries and verify SHA-256
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install 'gdown==5.2.0'
+          mkdir -p assets
+          python - <<'PY'
+          import hashlib, pathlib, time, zipfile
+          import gdown
+
+          files = [
+              ("1kAkKBimPOBDoYVG_Nexp6QRD2h1ioArh", "Hackheim_Menu_RELEASE_1.4.7.zip", 497988, "921229364ecbfde1ea0434755ac67f89646be4ae53c88cbcefaa93cc5c56683e"),
+              ("1nF6U29svvrE1DciE1M6VraVfw0bzFwa7", "HackheimLauncher_0.5.24_Setup.exe", 103877900, "5cee6bc9539e681e3fd28c992a63fba6bf8298f8769f821f53c4b255bb76c03c"),
+              ("1ffVqIs2kU8A07SgU7zatwCALDPmIXc8f", "HackheimLauncher_0.5.24_Portable.zip", 105548713, "9a941cfce8318d5049db2f5dac534df8f234645ac0b94371de4af2ddb983d065"),
+          ]
+          sums = []
+          for ident, name, size, expected in files:
+              path = pathlib.Path("assets") / name
+              for attempt in range(3):
+                  try:
+                      path.unlink(missing_ok=True)
+                      if not gdown.download(id=ident, output=str(path), quiet=False):
+                          raise RuntimeError("Download failed")
+                      with path.open("rb") as stream:
+                          actual = hashlib.file_digest(stream, "sha256").hexdigest()
+                      if path.stat().st_size != size or actual != expected:
+                          raise RuntimeError(f"Size or SHA-256 mismatch: {name}")
+                      break
+                  except Exception as exc:
+                      if attempt == 2:
+                          raise
+                      print(f"Retry {name}: {exc}")
+                      time.sleep(5)
+              if name.endswith(".zip"):
+                  with zipfile.ZipFile(path) as archive:
+                      names = {p.replace(chr(92), "/").lower() for p in archive.namelist()}
+                      assert archive.testzip() is None
+                      assert not any(n.endswith(".pdb") for n in names)
+                      if "portable" in name.lower():
+                          assert "launcher-live.flag" in names and "portable.flag" in names
+                          assert not any(n.endswith("portable-test.flag") for n in names)
+                      else:
+                          assert "bepinex/plugins/hackheimmenu/hackheimmenu.dll" in names
+              sums.append(f"{expected}  {name}")
+          pathlib.Path("assets/SHA256SUMS.txt").write_text(chr(10).join(sums) + chr(10), encoding="utf-8")
+          PY
+      - name: Create draft, upload, verify and publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release tag already exists; refusing to overwrite assets."
+            exit 1
+          fi
+          cat > notes.md <<'EOF'
+          Official Live distribution of Hackheim Menu 1.4.7 and Hackheim Launcher 0.5.24 for Valheim.
+
+          ## Downloads
+          - **Manual mod ZIP:** install compatible BepInEx, then extract into the Valheim directory. Ensure HackheimMenu.dll is in BepInEx/plugins/HackheimMenu/.
+          - **Setup EXE:** install the Windows x64 launcher.
+          - **Portable ZIP:** extract to a separate directory and launch HackheimLauncher.exe.
+          - **SHA256SUMS.txt:** SHA-256 checksums for all three binaries.
+
+          This is the first GitHub distribution of the existing Live versions, not a new game mod build. The launcher is optional. No Test builds or development source code are included in the release assets.
+
+          ## Русский
+          Официальный Live-релиз. Для ручной установки нужен совместимый BepInEx. Лаунчер необязателен. Portable-архив распакуйте в отдельную папку, затем запустите HackheimLauncher.exe.
+          EOF
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Hackheim Live — Menu 1.4.7 / Launcher 0.5.24" --notes-file notes.md
+          gh release upload "$RELEASE_TAG" assets/* --repo "$GITHUB_REPOSITORY"
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets > uploaded.json
+          python - <<'PY'
+          import hashlib, json, pathlib
+          assets = json.load(open("uploaded.json"))["assets"]
+          actual = {a["name"]: a["size"] for a in assets}
+          expected = {p.name: p.stat().st_size for p in pathlib.Path("assets").iterdir()}
+          assert actual == expected, (actual, expected)
+          for asset in assets:
+              digest = asset.get("digest")
+              if digest:
+                  with (pathlib.Path("assets") / asset["name"]).open("rb") as f:
+                      assert digest.lower() == "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
+          print("Verified uploaded release asset names, sizes and available digests.")
+          PY
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url,isDraft,assets
