@@ -68,7 +68,7 @@ jobs:
           PACKAGE: ${{ steps.prepare.outputs.package }}
         run: |
           set -euo pipefail
-          status=$(curl --silent --show-error --location --max-time 60 --output existing.zip --write-out '%{http_code}' "https://thunderstore.io/package/download/AmmpeR/HackheimMenu/$VERSION/")
+          status=$(curl --silent --show-error --location --max-time 60 --output existing.zip --write-out '%{http_code}' "https://gcdn.thunderstore.io/live/repository/packages/AmmpeR-HackheimMenu-$VERSION.zip")
           if [ "$status" = 200 ]; then
             python - <<'PY'
           import hashlib, os, zipfile
