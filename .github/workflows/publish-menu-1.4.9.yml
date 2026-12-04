@@ -1,0 +1,37 @@
+name: Publish verified Menu 1.4.9 Live
+
+on:
+  push:
+    branches: [release/live-menu-1.4.9-distribution]
+    paths: ['.github/workflows/publish-menu-1.4.9.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: hackheim-public-live-publication
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'AmmpeR/Hackheim-Releases' && github.ref == 'refs/heads/release/live-menu-1.4.9-distribution'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: 'false'
+      APPROVED_VERSION: '1.4.9'
+      APPROVED_SHA256: '39f1434a21be35eb0212b1b74e361538037d0660d836fa798b36684b76c8d595'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '522ac175adb7207ba6c7d19fba5ccdfd174be883'
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Publish the exact approved Live mod and retain the current public launcher
+        run: |
+          set -euo pipefail
+          python -m pip install 'gdown==5.2.0'
+          python automation/publish_live.py
