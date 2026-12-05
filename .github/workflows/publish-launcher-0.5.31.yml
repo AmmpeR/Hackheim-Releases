@@ -1,0 +1,109 @@
+name: Publish verified Hackheim Launcher 0.5.31 Live
+on:
+  push:
+    branches: [release/live-launcher-0.5.31-distribution]
+    paths: ['.github/workflows/publish-launcher-0.5.31.yml']
+permissions:
+  contents: write
+concurrency:
+  group: hackheim-public-live-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'AmmpeR/Hackheim-Releases' && github.ref == 'refs/heads/release/live-launcher-0.5.31-distribution'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXPECTED_LAUNCHER_REVISION: 'fbfff9c3b0bd89238b05b6738a8c3581f5bd7480'
+      EXPECTED_PORTABLE_HASH: '430b91cb27cecb31801044ff29d77ebb2f954705f2057e00b66fd377f8236207'
+      EXPECTED_PORTABLE_SIZE: '105557515'
+      SETUP_ID: '1EJiDR14gfHp_jc6lwqKA406iRIKkXYQ5'
+      EXPECTED_SETUP_HASH: '19c27f32dd77819a4568f78b890e03c28f9109e70f6c55e4de6a9eb2834d5eb3'
+      EXPECTED_SETUP_SIZE: '103888550'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '522ac175adb7207ba6c7d19fba5ccdfd174be883'
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify the exact production feed and publish public release
+        run: |
+          set -euo pipefail
+          python -m pip install 'gdown==5.2.0'
+          python - <<'PY'
+          import json, os, pathlib, re, sys, urllib.request, zipfile
+          sys.path.insert(0,"automation")
+          from publish_live import archive, old_download, sha, need, gh, api, manifest, fetch_drive, ASSETS, ROOT, REPO, LAUNCHER_ID, clean_notes
+
+          tag = "hackheim-launcher-v0.5.31"
+          title = "Hackheim Live — Menu 1.4.9 / Launcher 0.5.31"
+          prior = api("releases/tags/hackheim-menu-v1.4.9")
+          need(prior["id"] == 469826916 and not prior["draft"] and not prior["prerelease"], "Previous release changed")
+          origin = "https://hackheim-online.wowbnrus.workers.dev"
+          with urllib.request.urlopen(origin + "/v1/summary", timeout=15) as result:
+              data = json.loads(result.read(4096))
+              need(result.url == origin + "/v1/summary" and result.status == 200, "Live endpoint unavailable")
+          channels = data.get("channels")
+          need(isinstance(channels, dict) and list(channels) == ["live"], "Wrong channel")
+          live = channels["live"]
+          need(isinstance(live, dict) and list(live) == ["launcher"] and type(live["launcher"]) is int and live["launcher"] >= 0, "Wrong Live response")
+          m = manifest(LAUNCHER_ID, "launcher-release", "launcher-manifest.json")
+          ph = os.environ["EXPECTED_PORTABLE_HASH"]
+          need(m["version"] == "0.5.31" and m["revision"].lower() == os.environ["EXPECTED_LAUNCHER_REVISION"] and m["sha256"].lower() == ph and int(m["sizeBytes"]) == int(os.environ["EXPECTED_PORTABLE_SIZE"]), "Production updater does not match the exact approved build")
+          portable_name = "HackheimLauncher_0.5.31_Portable.zip"
+          need(m["file"] == portable_name, "Unexpected launcher archive filename")
+          portable = ASSETS / portable_name
+          archive(m, portable)
+          with zipfile.ZipFile(portable) as z:
+              entries = {item.replace(chr(92), "/").lower() for item in z.namelist()}
+              need(z.testzip() is None and {"launcher-live.flag", "portable.flag", "hackheimlauncher.exe"} <= entries and not any(item.endswith("portable-test.flag") for item in entries), "Launcher package flavor mismatch")
+          setup = ASSETS / "HackheimLauncher_0.5.31_Setup.exe"
+          fetch_drive(os.environ["SETUP_ID"], setup)
+          need(setup.stat().st_size == int(os.environ["EXPECTED_SETUP_SIZE"]) and sha(setup) == os.environ["EXPECTED_SETUP_HASH"], "Unexpected Setup artifact")
+          with setup.open("rb") as f:
+              need(f.read(2) == b"MZ", "Setup is not a Windows executable")
+          mod = old_download(prior, "Hackheim_Menu_1.4.9_Manual.zip")
+          need(mod.stat().st_size == 504272 and sha(mod) == "39f1434a21be35eb0212b1b74e361538037d0660d836fa798b36684b76c8d595", "Current mod asset mismatch")
+          sums = ASSETS / "SHA256SUMS.txt"
+          sums.write_text("".join(f"{sha(p)}  {p.name}\n" for p in sorted(ASSETS.iterdir())), encoding="utf-8")
+          notes = ROOT / "launcher-notes.md"
+          en = clean_notes(m, "notesEn")
+          ru = clean_notes(m, "notes")
+          notes.write_text(f"## English\n\n{en}\n\nHackheim Menu remains on 1.4.9.\n\n## Русский\n\n{ru}\n\nВерсия Hackheim Menu без изменений: 1.4.9.\n", encoding="utf-8")
+          
+          expected = {p.name: (p.stat().st_size, "sha256:" + sha(p)) for p in ASSETS.iterdir()}
+          def by_tag():
+              return next((r for r in api("releases?per_page=100") if r["tag_name"] == tag), None)
+          def verify(r):
+              need(r and r["name"] == title and not r["prerelease"], "Release identity mismatch")
+              got = {a["name"]: (a["size"], a["digest"]) for a in r["assets"]}
+              need(got == expected, "Public asset verification failed")
+          prior_latest = api("releases/latest")
+          if prior_latest["tag_name"] == tag:
+              verify(prior_latest)
+              print("Already published and verified: " + prior_latest["html_url"])
+              sys.exit()
+          need(prior_latest["id"] == prior["id"], "Latest release changed")
+          draft = by_tag()
+          if draft is None:
+              gh("release", "create", tag, "--repo", REPO, "--draft", "--target", "main", "--title", title, "--notes-file", str(notes))
+              draft = by_tag()
+          need(draft and draft["draft"] and not draft["prerelease"] and draft["name"] == title and draft["body"].strip() == notes.read_text(encoding="utf-8").strip(), "Unexpected release draft")
+          existing = {a["name"]: (a["size"], a["digest"]) for a in draft["assets"]}
+          need(all(expected.get(k) == v for k,v in existing.items()), "Draft already contains unrelated assets")
+          missing = [str(ASSETS / n) for n in expected if n not in existing]
+          if missing:
+              gh("release", "upload", tag, *missing, "--repo", REPO)
+          draft = by_tag()
+          verify(draft)
+          after = manifest(LAUNCHER_ID, "launcher-release", "launcher-recheck.json")
+          need(after["revision"] == m["revision"] and after["sha256"] == m["sha256"], "Production updater changed during release")
+          gh("api", "--method", "PATCH", f"repos/{REPO}/releases/{draft['id']}", "-F", "draft=false", "-f", "make_latest=true")
+          current = api("releases/latest")
+          need(current["id"] == draft["id"] and not current["draft"], "Publication not visible")
+          verify(current)
+          print("Published and verified: " + current["html_url"])
+          PY
