@@ -1,0 +1,63 @@
+name: Read-only release draft provenance check
+on:
+  push:
+    branches: [verify/live-150-release-draft-provenance]
+permissions:
+  contents: write
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '522ac175adb7207ba6c7d19fba5ccdfd174be883'
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Inspect matching draft metadata only; no release or tag changes
+        run: |
+          set -euo pipefail
+          python -m pip install 'gdown==5.2.0'
+          python - <<'PY'
+          import hashlib, sys, time
+          sys.path.insert(0,"automation")
+          from publish_live import ROOT, REPO, LAUNCHER_ID, api, clean_notes, manifest
+          tag = "hackheim-menu-v1.5.0"
+          title = "Hackheim Live — Menu 1.5.0 / Launcher 0.5.33"
+          l = manifest(LAUNCHER_ID, "launcher-release", "launcher-manifest.json")
+          notes = ROOT / "combined-live-notes.md"
+          en = clean_notes(l, "notesEn")
+          ru = clean_notes(l, "notes")
+          notes.write_text(
+              "## English\n\n"
+              f"{en}\n\n"
+              "Menu 1.5.0 adds anonymous session reporting for the launcher, updates weather options, "
+              "and keeps profiles and blueprints outside the distribution. "
+              "For weather features in multiplayer, all players need the latest version.\n\n"
+              "## Русский\n\n"
+              f"{ru}\n\n"
+              "Menu 1.5.0 передаёт анонимный статус сеанса для счётчиков лаунчера, обновляет настройки погоды "
+              "и не включает профили или чертежи в архив. Для функций погоды в мультиплеере "
+              "всем игрокам нужна актуальная версия.\n",
+              encoding="utf-8",
+          )
+          def norm(s): return str(s or "").replace("\r\n","\n").strip()
+          def digest(s): return hashlib.sha256(norm(s).encode("utf-8")).hexdigest()
+          wanted = digest(notes.read_text(encoding="utf-8"))
+          found = []
+          for i in range(3):
+              found = [r for page in range(1,4) for r in api(f"releases?per_page=100&page={page}") if r["tag_name"] == tag]
+              if found:
+                  break
+              time.sleep(2**i)
+          print("DRAFT_PROBE count=" + str(len(found)) + " expected_body_sha256=" + wanted)
+          for r in found:
+              actor = (r.get("author") or {}).get("login","")
+              print(f"DRAFT_PROBE id={r['id']} draft={r['draft']} prerelease={r['prerelease']} title_matches={r['name']==title} "
+                    f"body_matches={digest(r.get('body'))==wanted} body_sha256={digest(r.get('body'))} "
+                    f"actions_author={actor in ('github-actions[bot]','github-actions')} assets={len(r.get('assets',[]))} created_at={r.get('created_at')}")
+          PY
