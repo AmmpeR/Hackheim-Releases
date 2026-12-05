@@ -1,0 +1,173 @@
+name: Publish verified Hackheim Live Menu 1.5.0 and Launcher 0.5.33
+on:
+  push:
+    branches: [release/live-menu-1.5.0-launcher-0.5.33-distribution]
+    paths: ['.github/workflows/publish-menu-1.5.0-launcher-0.5.33.yml']
+permissions:
+  contents: write
+concurrency:
+  group: hackheim-public-live-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'AmmpeR/Hackheim-Releases' && github.ref == 'refs/heads/release/live-menu-1.5.0-launcher-0.5.33-distribution'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '522ac175adb7207ba6c7d19fba5ccdfd174be883'
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify exact canonical releases, publish combined GitHub release, then read assets back without sign-in
+        run: |
+          set -euo pipefail
+          python -m pip install 'gdown==5.2.0'
+          python - <<'PY'
+          import sys, urllib.parse, urllib.request, zipfile
+          sys.path.insert(0,"automation")
+          from publish_live import archive, sha, need, gh, api, manifest, fetch_drive, ASSETS, ROOT, REPO, MOD_ID, LAUNCHER_ID, clean_notes
+
+          tag = "hackheim-menu-v1.5.0"
+          title = "Hackheim Live — Menu 1.5.0 / Launcher 0.5.33"
+          old_tag = "hackheim-launcher-v0.5.31"
+          portable_name = "HackheimLauncher_0.5.33_Portable.zip"
+          setup_name = "HackheimLauncher_0.5.33_Setup.exe"
+          manual_name = "Hackheim_Menu_Live_1.5.0_Manual.zip"
+          launcher_rev = "50bcccbfade1737cf43363b5c62d6107afb77038"
+          portable_hash = "eb4d15d73d2909f37ce68876ff2acd1609c5e288cf98bcaf415a931df13c451c"
+          setup_hash = "e9c4a88c8883fef17b1401dc13b1f6915633aa64d1871e3a3d986115d82f0977"
+          mod_hash = "418366547680d414162c07e2eb36b2375368741676bfd9457698456b8a1d5eac"
+          portable_id = "1bv56nU_o-5aGQV9kQLrLMsJEBhUQhURV"
+          setup_id = "1-Gz-tERYP_HfVK6JBCE2VK6razzQEnxo"
+          mod_artifact_id = "12Et_jowFJpewVNoG-0qF9KPC9_l1-yuo"
+          source_manual_job_artifact = "15931410864"
+
+          prior = api("releases/tags/" + old_tag)
+          need(not prior["draft"] and not prior["prerelease"], "Previous release identity changed")
+          need(any(a["name"] == "HackheimLauncher_0.5.31_Portable.zip" and
+                   a["digest"] == "sha256:430b91cb27cecb31801044ff29d77ebb2f954705f2057e00b66fd377f8236207"
+                   for a in prior["assets"]), "Previous canonical launcher asset mismatch")
+
+          def drive_id(url):
+              u = urllib.parse.urlparse(url)
+              need(u.scheme == "https" and u.hostname in ("drive.google.com", "drive.usercontent.google.com"),
+                   "Unexpected canonical download source")
+              return urllib.parse.parse_qs(u.query).get("id", [""])[0]
+
+          def verify_launcher(m):
+              need(m["version"] == "0.5.33" and m["revision"].lower() == launcher_rev and
+                   m["sha256"].lower() == portable_hash and int(m["sizeBytes"]) == 105561207 and
+                   m["file"] == portable_name and drive_id(m["downloadUrl"]) == portable_id,
+                   "Canonical updater differs from the verified Live build")
+
+          def verify_mod(m):
+              need(m["version"] == "1.5.0" and m["sha256"].lower() == mod_hash and
+                   drive_id(m["downloadUrl"]) == mod_artifact_id, "Canonical mod differs from the selected safe 1.5.0 archive")
+
+          l = manifest(LAUNCHER_ID, "launcher-release", "launcher-manifest.json")
+          m = manifest(MOD_ID, "release", "mod-manifest.json")
+          verify_launcher(l)
+          verify_mod(m)
+          portable = ASSETS / portable_name
+          archive(l, portable)
+          with zipfile.ZipFile(portable) as z:
+              names = [name.replace("\\", "/").lower() for name in z.namelist()]
+              expected_portable = {"hackheimlauncher.exe","hackheimlauncher.updater.exe","d3dcompiler_47_cor3.dll",
+                                   "penimc_cor3.dll","presentationnative_cor3.dll","vcruntime140_cor3.dll","wpfgfx_cor3.dll",
+                                   "launcher-live.flag","portable.flag"}
+              need(len(names) == len(expected_portable) and set(names) == expected_portable and z.testzip() is None,
+                   "Unexpected Live launcher package contents")
+          setup = ASSETS / setup_name
+          fetch_drive(setup_id, setup)
+          need(setup.stat().st_size == 103889339 and sha(setup) == setup_hash, "Unexpected exact Setup artifact")
+          with setup.open("rb") as f:
+              need(f.read(2) == b"MZ", "Setup is not a Windows executable")
+          # The anonymous canonical copy is byte-for-byte identical to the exact
+          # selected Manual archive in private source artifact 15931410864.
+          manual = ASSETS / manual_name
+          archive(m, manual)
+          need(sha(manual) == mod_hash, "Exact selected Manual digest differs")
+          with zipfile.ZipFile(manual) as z:
+              names = [name.replace("\\", "/").lower() for name in z.namelist()]
+              need(names == ["bepinex/plugins/hackheimmenu/hackheimmenu.dll"] and z.testzip() is None,
+                   "Manual ZIP must contain only the selected mod DLL")
+          print("Pinned Manual bytes verified against selected source artifact " + source_manual_job_artifact)
+
+          sums = ASSETS / "SHA256SUMS.txt"
+          sums.write_text("".join(f"{sha(p)}  {p.name}\n" for p in sorted(ASSETS.iterdir())), encoding="utf-8")
+          notes = ROOT / "combined-live-notes.md"
+          en = clean_notes(l, "notesEn")
+          ru = clean_notes(l, "notes")
+          notes.write_text(
+              "## English\n\n"
+              f"{en}\n\n"
+              "Menu 1.5.0 adds anonymous session reporting for the launcher, updates weather options, "
+              "and keeps profiles and blueprints outside the distribution. "
+              "For weather features in multiplayer, all players need the latest version.\n\n"
+              "## Русский\n\n"
+              f"{ru}\n\n"
+              "Menu 1.5.0 передаёт анонимный статус сеанса для счётчиков лаунчера, обновляет настройки погоды "
+              "и не включает профили или чертежи в архив. Для функций погоды в мультиплеере "
+              "всем игрокам нужна актуальная версия.\n",
+              encoding="utf-8",
+          )
+
+          expected = {p.name: (p.stat().st_size, "sha256:" + sha(p)) for p in ASSETS.iterdir()}
+          def by_tag():
+              return next((r for r in api("releases?per_page=100") if r["tag_name"] == tag), None)
+          def verify(r):
+              need(r and r["name"] == title and not r["prerelease"], "Combined release identity mismatch")
+              got = {a["name"]: (a["size"], a["digest"]) for a in r["assets"]}
+              need(got == expected, "Public asset names, lengths or SHA-256 metadata mismatch")
+          def anonymous_payloads(r):
+              import hashlib
+              for a in r["assets"]:
+                  name = a["name"]
+                  normal = f"https://github.com/{REPO}/releases/download/{tag}/{name}"
+                  need(a["browser_download_url"] == normal, "Unexpected public download location")
+                  request = urllib.request.Request(normal, headers={"User-Agent":"HackheimReleaseVerify/1.0"})
+                  count = 0
+                  digest = hashlib.sha256()
+                  with urllib.request.urlopen(request, timeout=90) as f:
+                      for block in iter(lambda: f.read(1024 * 1024), b""):
+                          count += len(block)
+                          need(count <= expected[name][0], "Anonymous asset is larger than expected")
+                          digest.update(block)
+                  need((count, "sha256:" + digest.hexdigest()) == expected[name],
+                       "Anonymous public download does not match approved bytes")
+
+          latest = api("releases/latest")
+          if latest["tag_name"] != tag:
+              need(latest["id"] == prior["id"], "Latest release changed")
+              draft = by_tag()
+              if draft is None:
+                  gh("release", "create", tag, "--repo", REPO, "--draft", "--target", "main",
+                     "--title", title, "--notes-file", str(notes))
+                  draft = by_tag()
+              need(draft and draft["draft"] and not draft["prerelease"] and draft["name"] == title and
+                   draft["body"].replace("\r\n","\n").strip() == notes.read_text(encoding="utf-8").strip(),
+                   "Unexpected combined draft identity")
+              existing = {a["name"]: (a["size"], a["digest"]) for a in draft["assets"]}
+              need(all(expected.get(k) == v for k,v in existing.items()), "Draft already contains unrelated assets")
+              missing = [str(ASSETS / n) for n in expected if n not in existing]
+              if missing:
+                  gh("release", "upload", tag, *missing, "--repo", REPO)
+              draft = by_tag()
+              verify(draft)
+              verify_launcher(manifest(LAUNCHER_ID, "launcher-release", "launcher-before-release.json"))
+              verify_mod(manifest(MOD_ID, "release", "mod-before-release.json"))
+              need(api("releases/latest")["id"] == prior["id"], "Latest release changed during publication")
+              gh("api", "--method", "PATCH", f"repos/{REPO}/releases/{draft['id']}", "-F", "draft=false", "-f", "make_latest=true")
+          current = api("releases/latest")
+          need(current["tag_name"] == tag and not current["draft"], "Publication not visible")
+          verify(current)
+          anonymous_payloads(current)
+          verify_launcher(manifest(LAUNCHER_ID, "launcher-release", "launcher-after-release.json"))
+          verify_mod(manifest(MOD_ID, "release", "mod-after-release.json"))
+          print("Published and anonymously verified all assets and canonical updaters: " + current["html_url"])
+          PY
