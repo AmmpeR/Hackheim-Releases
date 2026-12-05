@@ -28,7 +28,7 @@ jobs:
           set -euo pipefail
           python -m pip install 'gdown==5.2.0'
           python - <<'PY'
-          import sys, urllib.parse, urllib.request, zipfile
+          import hashlib, sys, time, urllib.error, urllib.parse, urllib.request, zipfile
           sys.path.insert(0,"automation")
           from publish_live import archive, sha, need, gh, api, manifest, fetch_drive, ASSETS, ROOT, REPO, MOD_ID, LAUNCHER_ID, clean_notes
 
@@ -118,8 +118,20 @@ jobs:
           )
 
           expected = {p.name: (p.stat().st_size, "sha256:" + sha(p)) for p in ASSETS.iterdir()}
-          def by_tag():
-              return next((r for r in api("releases?per_page=100") if r["tag_name"] == tag), None)
+          pinned_draft_id = 470327008
+          pinned_draft_created = "2026-12-05T13:02:56Z"
+          pinned_body_hash = "923ed1607f37c8d82abb5b5cab18b98bf13414d985728d8d825aeb509d610f33"
+          def notes_hash(body):
+              return hashlib.sha256((body or "").replace("\r\n","\n").strip().encode("utf-8")).hexdigest()
+          def same_draft():
+              r = api(f"releases/{pinned_draft_id}")
+              need(r["id"] == pinned_draft_id and r["tag_name"] == tag and r["draft"] and not r["prerelease"] and
+                   r["name"] == title and r["created_at"] == pinned_draft_created and
+                   (r.get("author") or {}).get("login","") in ("github-actions[bot]", "github-actions") and
+                   notes_hash(r.get("body")) == pinned_body_hash and
+                   notes_hash(notes.read_text(encoding="utf-8")) == pinned_body_hash,
+                   "Existing approved draft changed; no release was edited")
+              return r
           def verify(r):
               need(r and r["name"] == title and not r["prerelease"], "Combined release identity mismatch")
               got = {a["name"]: (a["size"], a["digest"]) for a in r["assets"]}
@@ -133,38 +145,51 @@ jobs:
                   request = urllib.request.Request(normal, headers={"User-Agent":"HackheimReleaseVerify/1.0"})
                   count = 0
                   digest = hashlib.sha256()
-                  with urllib.request.urlopen(request, timeout=90) as f:
-                      for block in iter(lambda: f.read(1024 * 1024), b""):
-                          count += len(block)
-                          need(count <= expected[name][0], "Anonymous asset is larger than expected")
-                          digest.update(block)
+                  for attempt in range(4):
+                      try:
+                          with urllib.request.urlopen(request, timeout=90) as f:
+                              for block in iter(lambda: f.read(1024 * 1024), b""):
+                                  count += len(block)
+                                  need(count <= expected[name][0], "Anonymous asset is larger than expected")
+                                  digest.update(block)
+                          break
+                      except urllib.error.HTTPError as error:
+                          if error.code not in (404,429,503) or attempt == 3:
+                              raise
+                          time.sleep(3 * (attempt + 1))
                   need((count, "sha256:" + digest.hexdigest()) == expected[name],
                        "Anonymous public download does not match approved bytes")
 
           latest = api("releases/latest")
           if latest["tag_name"] != tag:
               need(latest["id"] == prior["id"], "Latest release changed")
-              draft = by_tag()
-              if draft is None:
-                  gh("release", "create", tag, "--repo", REPO, "--draft", "--target", "main",
-                     "--title", title, "--notes-file", str(notes))
-                  draft = by_tag()
-              need(draft and draft["draft"] and not draft["prerelease"] and draft["name"] == title and
-                   draft["body"].replace("\r\n","\n").strip() == notes.read_text(encoding="utf-8").strip(),
-                   "Unexpected combined draft identity")
+              draft = same_draft()
               existing = {a["name"]: (a["size"], a["digest"]) for a in draft["assets"]}
               need(all(expected.get(k) == v for k,v in existing.items()), "Draft already contains unrelated assets")
               missing = [str(ASSETS / n) for n in expected if n not in existing]
               if missing:
                   gh("release", "upload", tag, *missing, "--repo", REPO)
-              draft = by_tag()
+              draft = None
+              for attempt in range(6):
+                  draft = same_draft()
+                  have = {a["name"]: (a["size"], a["digest"]) for a in draft["assets"]}
+                  if have == expected:
+                      break
+                  need(all(k in expected and v[0] == expected[k][0] and v[1] in (None, expected[k][1])
+                           for k,v in have.items()), "Draft assets changed during upload")
+                  time.sleep(2 + attempt)
               verify(draft)
               verify_launcher(manifest(LAUNCHER_ID, "launcher-release", "launcher-before-release.json"))
               verify_mod(manifest(MOD_ID, "release", "mod-before-release.json"))
               need(api("releases/latest")["id"] == prior["id"], "Latest release changed during publication")
               gh("api", "--method", "PATCH", f"repos/{REPO}/releases/{draft['id']}", "-F", "draft=false", "-f", "make_latest=true")
-          current = api("releases/latest")
-          need(current["tag_name"] == tag and not current["draft"], "Publication not visible")
+          current = None
+          for _ in range(10):
+              current = api("releases/latest")
+              if current["id"] == pinned_draft_id and current["tag_name"] == tag and not current["draft"]:
+                  break
+              time.sleep(3)
+          need(current["id"] == pinned_draft_id and current["tag_name"] == tag and not current["draft"], "Publication not visible")
           verify(current)
           anonymous_payloads(current)
           verify_launcher(manifest(LAUNCHER_ID, "launcher-release", "launcher-after-release.json"))
