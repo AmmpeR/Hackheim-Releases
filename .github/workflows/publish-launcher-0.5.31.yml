@@ -84,7 +84,7 @@ jobs:
           if draft is None:
               gh("release", "create", tag, "--repo", REPO, "--draft", "--target", "main", "--title", title, "--notes-file", str(notes))
               draft = by_tag()
-          need(draft and draft["draft"] and not draft["prerelease"] and draft["name"] == title and draft["body"].strip() == notes.read_text(encoding="utf-8").strip(), "Unexpected release draft")
+          need(draft and draft["draft"] and not draft["prerelease"] and draft["name"] == title and draft["body"].replace("\r\n", "\n").strip() == notes.read_text(encoding="utf-8").strip(), "Unexpected release draft")
           existing = {a["name"]: (a["size"], a["digest"]) for a in draft["assets"]}
           need(all(expected.get(k) == v for k,v in existing.items()), "Draft already contains unrelated assets")
           missing = [str(ASSETS / n) for n in expected if n not in existing]
