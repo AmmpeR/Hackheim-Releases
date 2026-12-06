@@ -56,24 +56,31 @@ jobs:
           appendix="\n## Installation / Установка\n\nManual ZIP: install BepInEx for Valheim and unpack the archive into the game directory.\n\nДля ручной установки нужен BepInEx: распакуйте ZIP в папку Valheim.\n\nLauncher 0.5.33 is unchanged / Лаунчер 0.5.33 не менялся: [Setup](https://github.com/AmmpeR/Hackheim-Releases/releases/download/hackheim-menu-v1.5.0/HackheimLauncher_0.5.33_Setup.exe) · [Portable](https://github.com/AmmpeR/Hackheim-Releases/releases/download/hackheim-menu-v1.5.0/HackheimLauncher_0.5.33_Portable.zip).\n"
           pathlib.Path("release.md").write_text(ru+"\n---\n\n"+en+appendix,encoding="utf-8")
           PY
-      - name: Upload to a draft, check GitHub digest, then publish
+      - name: Verify the two assets on the exact existing draft and publish it
         shell: bash
         run: |
           set -euo pipefail
           tag=hackheim-menu-v1.5.2
           file=Hackheim_Menu_Live_1.5.2_Manual.zip
-          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" >/dev/null 2>&1 || gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
-            echo "Tag or release already exists; inspect before retrying." >&2; exit 1
-          fi
-          gh release create "$tag" "$file" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target main --draft --title 'Hackheim Live — Menu 1.5.2' --notes-file release.md
-          rid=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name==\"$tag\" and .draft) | .id")
-          [[ "$rid" =~ ^[0-9]+$ ]]
+          draft_url=https://github.com/AmmpeR/Hackheim-Releases/releases/tag/untagged-bf6132ddeb4e06aa0cd4
+          draft_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" |
+            jq -r -s --arg t "$tag" --arg url "$draft_url" '[.[][] | select(.draft and .name == "Hackheim Live — Menu 1.5.2" and (.tag_name == $t or .html_url == $url))] | if length==1 then .[0].id else error("Expected one matching draft; no writes") end')
+          [[ "$draft_id" =~ ^[0-9]+$ ]]
+          echo "Verified identity of existing draft $draft_id"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$draft_id/assets" > draft-assets.json
+          test "$(jq 'length' draft-assets.json)" = 2
           for item in "$file" SHA256SUMS.txt; do
-            local_digest=$(sha256sum "$item" | cut -d ' ' -f1)
-            remote_digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/$rid/assets" --jq ".[] | select(.name==\"$item\" and .state==\"uploaded\") | .digest")
-            test "$remote_digest" = "sha256:$local_digest"
+            asset_id=$(jq -er --arg n "$item" '[.[] | select(.name==$n and .state=="uploaded")] | if length==1 then .[0].id else error("Missing or repeated asset") end' draft-assets.json)
+            asset_digest=$(jq -r --arg n "$item" '.[] | select(.name==$n) | .digest // ""' draft-assets.json)
+            expected=$(sha256sum "$item" | cut -d ' ' -f1)
+            if [[ "$asset_digest" != "sha256:$expected" ]]; then
+              gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > draft-bytes
+              cmp "$item" draft-bytes
+            fi
+            echo "Draft $item bytes verified"
           done
-          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$draft_id" \
+            -f tag_name="$tag" -F draft=false -f make_latest=true --jq '.html_url'
       - name: Independently re-download the public manual ZIP
         shell: bash
         run: |
