@@ -1,0 +1,99 @@
+name: Publish verified Hackheim Menu Live 1.5.4 mirror
+on:
+  push:
+    branches: [delivery/hackheim-menu-v1.5.4]
+    paths: ['.github/workflows/publish-hackheim-menu-v1.5.4.yml']
+permissions:
+  contents: write
+concurrency:
+  group: public-hackheim-menu-152
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXPECTED_SOURCE: 56f434b974dcfe905f3377cc41eddc726db07e9d
+      EXPECTED_SHA: 210550D786871616DFEA3D36D76D87776A98069DCD84122EC819EB1900472DDE
+      EXPECTED_DLL: E53C787A0B78097649166388154F4AF5149968C70B67183FD8C581F4F8EA91FA
+      EXPECTED_ARCHIVE: 1YEqzO7Vl29l3ul-svg904aV-TYuwAiNJ
+    steps:
+      - name: Fetch and verify the already published ordinary Live archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = AmmpeR/Hackheim-Releases
+          test "$GITHUB_REF" = refs/heads/delivery/hackheim-menu-v1.5.4
+          [[ "$EXPECTED_SOURCE" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" =~ ^[0-9a-fA-F]{64}$ && "$EXPECTED_DLL" =~ ^[0-9a-fA-F]{64}$ && "$EXPECTED_ARCHIVE" =~ ^[A-Za-z0-9_-]+$ ]]
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 4 --max-time 30 --max-filesize 65536 -o live.json 'https://drive.usercontent.google.com/download?id=1QYvlQlTzObWtsGIVtmSEaQTa17u-VeDh&export=download&confirm=t'
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 4 --max-time 45 --max-filesize 8388608 -o Hackheim_Menu_Live_1.5.4_Manual.zip "https://drive.usercontent.google.com/download?id=$EXPECTED_ARCHIVE&export=download&confirm=t"
+          python - <<'PY'
+          import hashlib, json, os, pathlib, zipfile
+          env=os.environ
+          m=json.loads(pathlib.Path("live.json").read_text(encoding="utf-8-sig"))
+          f=pathlib.Path("Hackheim_Menu_Live_1.5.4_Manual.zip")
+          if (m.get("channel"),m.get("version"),m.get("revision"),m.get("file")) != ("release","1.5.4",env["EXPECTED_SOURCE"],"Hackheim_Menu_RELEASE_1.5.4.zip"):
+              raise SystemExit("Canonical Live manifest is not the expected version/source")
+          if m.get("downloadUrl") != "https://drive.google.com/uc?export=download&id="+env["EXPECTED_ARCHIVE"]:
+              raise SystemExit("Canonical Live manifest is not pointing to expected archive")
+          sha=hashlib.sha256(f.read_bytes()).hexdigest()
+          if sha!=env["EXPECTED_SHA"].lower() or sha!=m.get("sha256","").lower() or f.stat().st_size!=m.get("sizeBytes"):
+              raise SystemExit("Canonical Live archive checksum or length mismatch")
+          dll="BepInEx/plugins/HackheimMenu/HackheimMenu.dll"
+          with zipfile.ZipFile(f) as z:
+              if len(z.infolist())!=1 or z.infolist()[0].filename.replace(chr(92),"/")!=dll:
+                  raise SystemExit("Canonical archive is not the single expected DLL")
+              with z.open(z.infolist()[0]) as stream:
+                  dll_sha=hashlib.sha256(stream.read(16777217)).hexdigest()
+          if dll_sha!=env["EXPECTED_DLL"].lower() or dll_sha!=m.get("dllSha256","").lower():
+              raise SystemExit("Canonical DLL checksum mismatch")
+          pathlib.Path("SHA256SUMS.txt").write_text(sha+"  "+f.name+"\n",encoding="utf-8")
+          ru=m.get("notes","")
+          en=m.get("notesEn","")
+          if not (isinstance(ru,str) and isinstance(en,str) and 0<len(ru)<=10000 and 0<len(en)<=10000):
+              raise SystemExit("Invalid release notes")
+          appendix="\n## Installation / Установка\n\nManual ZIP: install BepInEx for Valheim and unpack the archive into the game directory.\n\nДля ручной установки нужен BepInEx: распакуйте ZIP в папку Valheim.\n\nFor automatic updates, open Hackheim Launcher. / Для автообновления откройте лаунчер Hackheim.\n"
+          pathlib.Path("release.md").write_text(ru+"\n---\n\n"+en+appendix,encoding="utf-8")
+          PY
+      - name: Stage a private draft, verify exact asset bytes, then publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=hackheim-menu-v1.5.4
+          file=Hackheim_Menu_Live_1.5.4_Manual.zip
+          draft_title='Hackheim Live — Menu 1.5.4'
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" >/dev/null 2>&1 || gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "Tag or release already exists; inspect before retrying." >&2; exit 1
+          fi
+          locate_draft() {
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases" |
+              jq -r -s --arg t "$draft_title" '[.[][] | select(.draft and .name == $t)] | if length==0 then "" elif length==1 then .[0].id else error("Multiple candidate drafts; no writes") end'
+          }
+          draft_id=$(locate_draft)
+          if [[ -z "$draft_id" ]]; then
+            gh release create "$tag" "$file" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target main --draft --title "$draft_title" --notes-file release.md
+            draft_id=$(locate_draft)
+          fi
+          [[ "$draft_id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/$draft_id/assets" > draft-assets.json
+          test "$(jq 'length' draft-assets.json)" = 2
+          for item in "$file" SHA256SUMS.txt; do
+            asset_id=$(jq -er --arg n "$item" '[.[] | select(.name==$n and .state=="uploaded")] | if length==1 then .[0].id else error("Missing or repeated asset") end' draft-assets.json)
+            asset_digest=$(jq -r --arg n "$item" '.[] | select(.name==$n) | .digest // ""' draft-assets.json)
+            expected=$(sha256sum "$item" | cut -d ' ' -f1)
+            if [[ "$asset_digest" != "sha256:$expected" ]]; then
+              gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > draft-bytes
+              cmp "$item" draft-bytes
+            fi
+            echo "Draft $item bytes verified"
+          done
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$draft_id" \
+            -f tag_name="$tag" -F draft=false -f make_latest=true --jq '.html_url'
+      - name: Independently re-download the public manual ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          url='https://github.com/AmmpeR/Hackheim-Releases/releases/download/hackheim-menu-v1.5.4/Hackheim_Menu_Live_1.5.4_Manual.zip'
+          curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' --max-redirs 5 --max-time 45 --max-filesize 8388608 -o public.zip "$url"
+          echo "${EXPECTED_SHA,,}  public.zip" | sha256sum -c -
